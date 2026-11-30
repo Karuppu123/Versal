@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>3,000 Live Marketwatch (Vercel)</title>
+  <style>
+    body { margin: 0; background: #121212; color: #e0e0e0; font-family: system-ui, sans-serif; }
+    header { position: sticky; top: 0; background: #1e1e1e; padding: 12px; border-bottom: 1px solid #333; display: flex; gap: 10px; z-index: 10; }
+    input { flex: 1; padding: 10px; background: #262626; border: 1px solid #444; color: #fff; border-radius: 6px; font-size: 14px; }
+    .badge { align-self: center; font-size: 12px; color: #4caf50; font-weight: 600; white-space: nowrap; }
+    .row { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; border-bottom: 1px solid #1f1f1f; font-size: 14px; }
+    .note { background: #2b3a4a; color: #90cdf4; font-size: 11px; padding: 2px 6px; border-radius: 4px; margin-left: 6px; }
+    .green { color: #4caf50; } .red { color: #ef5350; }
+  </style>
+</head>
+<body>
+  <header>
+    <input id="search" placeholder="Search 3,000 live stocks (e.g. JIOFIN, TCS)..." oninput="filterRows()" />
+    <span class="badge" id="status">Loading...</span>
+  </header>
+  <div id="grid">Fetching 3,000 stocks from Google Drive...</div>
+
+  <script>
+    let allStocks = [];
+
+    async function init() {
+      const res = await fetch('/api/symbols');
+      allStocks = await res.json();
+      document.getElementById('status').innerText = `● ${allStocks.length} LIVE`;
+
+      document.getElementById('grid').innerHTML = allStocks.map(item => `
+        <div class="row" id="r-${item.symbol}" onclick="editNote('${item.symbol}')">
+          <div>
+            <strong>${item.symbol}</strong>
+            <span id="n-${item.symbol}">${item.note ? `<span class="note">${item.note}</span>` : ''}</span>
+          </div>
+          <div id="p-${item.symbol}">--</div>
+        </div>
+      `).join('');
+
+      refreshAllBatches();
+      setInterval(refreshAllBatches, 6000); // Continuous live refresh loop
+    }
+
+    async function refreshAllBatches() {
+      const batchSize = 500;
+      const promises = [];
+
+      // Fire all 6 batches (3,000 stocks) in parallel across Vercel serverless workers
+      for (let i = 0; i < allStocks.length; i += batchSize) {
+        const chunk = allStocks.slice(i, i + batchSize).map(x => x.symbol).join(',');
+        promises.push(
+          fetch(`/api/quotes?symbols=${chunk}`)
+            .then(r => r.json())
+            .then(quotes => {
+              for (const [sym, data] of Object.entries(quotes)) {
+                const el = document.getElementById(`p-${sym}`);
+                if (el) {
+                  el.className = data.chg >= 0 ? 'green' : 'red';
+                  el.innerText = `₹${data.ltp} (${data.chg}%)`;
+                }
+              }
+            })
+        );
+      }
+      await Promise.allSettled(promises);
+    }
+
+    async function editNote(symbol) {
+      const note = prompt(`Enter note for ${symbol} (e.g., buy, ok, target):`);
+      if (note === null) return;
+      document.getElementById(`n-${symbol}`).innerHTML = note ? `<span class="note">${note}</span>` : '';
+      await fetch('/api/note', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ symbol, note })
+      });
+    }
+
+    function filterRows() {
+      const q = document.getElementById('search').value.toUpperCase();
+      for (const item of allStocks) {
+        const row = document.getElementById(`r-${item.symbol}`);
+        if (row) row.style.display = item.symbol.includes(q) ? 'flex' : 'none';
+      }
+    }
+
+    init();
+  </script>
+</body>
+</html>
