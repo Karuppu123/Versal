@@ -58,23 +58,26 @@ def parse_dataframe(df: pd.DataFrame) -> list:
 
 
 def read_watchlist() -> list:
-    if os.path.exists(EXCEL_PATH):
-        try:
-            df = pd.read_excel(EXCEL_PATH)
-            return parse_dataframe(df)
-        except Exception as e:
-            print("Error reading stocks.xlsx:", e)
-            return []
-    write_watchlist([])
+    for path in (TMP_EXCEL_PATH, ROOT_EXCEL_PATH):
+        if os.path.exists(path):
+            try:
+                df = pd.read_excel(path)
+                return parse_dataframe(df)
+            except Exception as e:
+                print(f"Error reading {path}:", e)
     return []
 
 
 def write_watchlist(watchlist: list):
-    df = pd.DataFrame(
-        [{"Symbol": item["symbol"], "Note": item.get("note", "")} for item in watchlist],
-        columns=["Symbol", "Note"]
-    )
-    df.to_excel(EXCEL_PATH, index=False)
+    try:
+        df = pd.DataFrame(
+            [{"Symbol": item["symbol"], "Note": item.get("note", "")} for item in watchlist],
+            columns=["Symbol", "Note"]
+        )
+        df.to_excel(TMP_EXCEL_PATH, index=False)
+    except Exception as e:
+        print("Error writing stocks.xlsx:", e)
+
 
 
 @app.get("/", response_class=HTMLResponse)
