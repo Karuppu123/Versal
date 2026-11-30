@@ -1,21 +1,20 @@
 import os
 import io
+from concurrent.futures import ThreadPoolExecutor
+import urllib3
+import requests
 import pandas as pd
-import yfinance as yf
-from dotenv import load_dotenv
 from fastapi import FastAPI, UploadFile, File
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 
-load_dotenv()
+urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 app = FastAPI()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-# Looks for stocks.xlsx in root folder (../stocks.xlsx) or api/stocks.xlsx
 ROOT_EXCEL_PATH = os.path.join(os.path.dirname(BASE_DIR), "stocks.xlsx")
 TMP_EXCEL_PATH = "/tmp/stocks.xlsx" if os.name != "nt" else ROOT_EXCEL_PATH
-
 
 
 class StockItem(BaseModel):
@@ -79,6 +78,35 @@ def write_watchlist(watchlist: list):
         print("Error writing stocks.xlsx:", e)
 
 
+def fetch_single_quote(sym: str):
+    """Fetches live NSE price directly from Yahoo Finance Chart API."""
+    url = f"https://yahoo.com{sym}.NS?interval=1d&range=2d"
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+    }
+    try:
+        res = requests.get(url, headers=headers, timeout=6, verify=False)
+        if res.status_code == 200:
+            data = res.json()
+            result_list = data.get("chart", {}).get("result")
+            if result_list:
+                meta = result_list[0].get("meta", {})
+                ltp = meta.get("regularMarketPrice")
+                prev = meta.get("chartPreviousClose") or meta.get("previousClose") or ltp
+                if ltp is not None:
+                    ltp = round(float(ltp), 2)
+                    prev = round(float(prev), 2)
+                    chg = round(((ltp - prev) / prev) * 100, 2) if prev else 0.0
+                    return sym, {"ltp": ltp, "chg": chg}
+    except Exception as e:
+        print(f"Quote error for {sym}: {e}")
+    return sym, None
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response(status_code=204)
+
 
 @app.get("/", response_class=HTMLResponse)
 def serve_home():
@@ -133,7 +161,6 @@ async def upload_excel(file: UploadFile = File(...)):
     if not uploaded_items:
         return {"error": "No valid stock symbols found in the file."}
 
-    # Save the uploaded Excel sheet directly as api/stocks.xlsx
     write_watchlist(uploaded_items)
     return {"status": "ok", "added": len(uploaded_items), "watchlist": uploaded_items[:3500]}
 
@@ -142,39 +169,12 @@ async def upload_excel(file: UploadFile = File(...)):
 def get_quotes(symbols: str = ""):
     if not symbols:
         return {}
-    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()]
-    ns_tickers = [f"{s}.NS" for s in sym_list]
+    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()][:150]
     quotes = {}
 
-    try:
-        df = yf.download(
-            tickers=ns_tickers,
-            period="5d",
-            interval="1d",
-            group_by="ticker",
-            progress=False,
-            threads=True
-        )
-        if df.empty:
-            return quotes
-
-        single_ticker = len(ns_tickers) == 1
-
-        for sym in sym_list:
-            ns_sym = f"{sym}.NS"
-            try:
-                close_series = df["Close"].dropna() if single_ticker else df[ns_sym]["Close"].dropna()
-                if len(close_series) >= 2:
-                    ltp = float(close_series.iloc[-1])
-                    prev = float(close_series.iloc[-2])
-                    chg = round(((ltp - prev) / prev) * 100, 2)
-                    quotes[sym] = {"ltp": round(ltp, 2), "chg": chg}
-                elif len(close_series) == 1:
-                    ltp = float(close_series.iloc[-1])
-                    quotes[sym] = {"ltp": round(ltp, 2), "chg": 0.0}
-            except Exception:
-                continue
-    except Exception as e:
-        print("Quote fetch error:", e)
+    with ThreadPoolExecutor(max_workers=20) as executor:
+        for sym, quote_data in executor.map(fetch_single_quote, sym_list):
+            if quote_data:
+                quotes[sym] = quote_data
 
     return quotes
