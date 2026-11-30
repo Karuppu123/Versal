@@ -12,7 +12,10 @@ load_dotenv()
 app = FastAPI()
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
-EXCEL_PATH = os.path.join(BASE_DIR, "stocks.xlsx")
+# Looks for stocks.xlsx in root folder (../stocks.xlsx) or api/stocks.xlsx
+ROOT_EXCEL_PATH = os.path.join(os.path.dirname(BASE_DIR), "stocks.xlsx")
+TMP_EXCEL_PATH = "/tmp/stocks.xlsx" if os.name != "nt" else ROOT_EXCEL_PATH
+
 
 
 class StockItem(BaseModel):
