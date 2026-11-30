@@ -1,0 +1,6 @@
+fastapi
+yfinance
+pandas
+gspread
+google-auth
+pydantic
