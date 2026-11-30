@@ -189,7 +189,7 @@
     }
 
     async function uploadExcel(event) {
-      const file = event.target.files;
+      const file = event.target.files[0];
       if (!file) return;
 
       const statusEl = document.getElementById('live-status');
