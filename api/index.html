@@ -9,7 +9,6 @@
     body { margin: 0; background: #121212; color: #e0e0e0; }
     header { position: sticky; top: 0; background: #1c1c1c; padding: 12px; border-bottom: 1px solid #2e2e2e; z-index: 10; }
     
-    /* Dashboard Summary Cards */
     .dashboard { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: 10px; }
     .card { background: #242424; padding: 8px 10px; border-radius: 6px; border: 1px solid #333; }
     .card-label { font-size: 11px; color: #9e9e9e; text-transform: uppercase; }
@@ -38,7 +37,6 @@
 </head>
 <body>
   <header>
-    <!-- Live Dashboard -->
     <div class="dashboard">
       <div class="card">
         <div class="card-label">Total Stocks</div>
@@ -60,7 +58,6 @@
       </div>
     </div>
 
-    <!-- Search, Add & Excel Upload -->
     <div class="top-bar">
       <input type="text" id="search" placeholder="Search or add stock (e.g. RELIANCE, JIOFIN)..." oninput="filterList()" />
       <button onclick="addNewStock()">+ Add</button>
@@ -79,13 +76,18 @@
   <script>
     let watchlist = [];
     let latestQuotes = {};
+    let isUpdating = false;
 
     async function init() {
-      const res = await fetch('/api/watchlist');
-      watchlist = await res.json();
-      renderList();
-      refreshAllPrices();
-      setInterval(refreshAllPrices, 6000);
+      try {
+        const res = await fetch('/api/watchlist');
+        watchlist = await res.json();
+        renderList();
+        await refreshAllPrices();
+        setInterval(refreshAllPrices, 15000);
+      } catch (err) {
+        document.getElementById('live-status').innerText = '● Connection Error';
+      }
     }
 
     function renderList() {
@@ -110,6 +112,21 @@
         `;
       }).join('');
       filterList();
+    }
+
+    function filterList() {
+      const q = document.getElementById('search').value.trim().toUpperCase();
+      let visibleCount = 0;
+      for (const item of watchlist) {
+        const row = document.getElementById(`r-${item.symbol}`);
+        if (!row) continue;
+        const match = !q || item.symbol.includes(q) || (item.note && item.note.toUpperCase().includes(q));
+        row.style.display = match ? 'flex' : 'none';
+        if (match) visibleCount++;
+      }
+      document.getElementById('count').innerText = q 
+        ? `Showing ${visibleCount} of ${watchlist.length} Stocks` 
+        : `All Stocks (${watchlist.length})`;
     }
 
     function updateDashboard() {
@@ -140,34 +157,39 @@
     }
 
     async function refreshAllPrices() {
-      if (watchlist.length === 0) return;
-      document.getElementById('live-status').innerText = '● Updating...';
-      const batchSize = 200;
-      const tasks = [];
-      for (let i = 0; i < watchlist.length; i += batchSize) {
-        const chunk = watchlist.slice(i, i + batchSize).map(s => s.symbol).join(',');
-        tasks.push(
-          fetch(`/api/quotes?symbols=${chunk}`)
-            .then(r => r.json())
-            .then(quotes => {
-              for (const [sym, q] of Object.entries(quotes)) {
-                latestQuotes[sym] = q;
-                const el = document.getElementById(`p-${sym}`);
-                if (el) {
-                  el.className = q.chg >= 0 ? 'green' : 'red';
-                  el.innerText = `₹${q.ltp} (${q.chg}%)`;
-                }
-              }
-            })
-        );
+      if (watchlist.length === 0 || isUpdating) return;
+      isUpdating = true;
+      const statusEl = document.getElementById('live-status');
+      const batchSize = 80;
+
+      try {
+        for (let i = 0; i < watchlist.length; i += batchSize) {
+          statusEl.innerText = `● Updating (${Math.min(i + batchSize, watchlist.length)}/${watchlist.length})...`;
+          const chunk = watchlist.slice(i, i + batchSize).map(s => s.symbol).join(',');
+          const r = await fetch(`/api/quotes?symbols=${chunk}`);
+          if (!r.ok) continue;
+          const quotes = await r.json();
+
+          for (const [sym, q] of Object.entries(quotes)) {
+            latestQuotes[sym] = q;
+            const el = document.getElementById(`p-${sym}`);
+            if (el) {
+              el.className = q.chg >= 0 ? 'green' : 'red';
+              el.innerText = `₹${q.ltp} (${q.chg}%)`;
+            }
+          }
+          updateDashboard();
+        }
+        statusEl.innerText = '● LIVE';
+      } catch (err) {
+        statusEl.innerText = '● Retrying...';
+      } finally {
+        isUpdating = false;
       }
-      await Promise.allSettled(tasks);
-      updateDashboard();
-      document.getElementById('live-status').innerText = '● LIVE';
     }
 
     async function uploadExcel(event) {
-      const file = event.target.files[0];
+      const file = event.target.files;
       if (!file) return;
 
       const statusEl = document.getElementById('live-status');
@@ -186,7 +208,7 @@
           watchlist = result.watchlist;
           renderList();
           refreshAllPrices();
-          alert(`Successfully imported ${result.added} new stocks!`);
+          alert(`Successfully imported ${result.added} stocks!`);
         } else {
           alert(result.error || 'Failed to parse Excel file.');
         }
@@ -205,50 +227,31 @@
         watchlist.unshift({ symbol: sym, note: '' });
         input.value = '';
         renderList();
-        refreshAllPrices();
         await fetch('/api/watchlist/save', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ symbol: sym, note: '' })
         });
+        refreshAllPrices();
       }
     }
 
-    async function editNote(symbol) {
-      const existing = watchlist.find(s => s.symbol === symbol)?.note || '';
-      const note = prompt(`Note for ${symbol} (e.g., buy, ok, target):`, existing);
-      if (note === null) return;
-      const item = watchlist.find(s => s.symbol === symbol);
-      if (item) item.note = note;
-      document.getElementById(`n-${symbol}`).innerHTML = note ? `<span class="note">${note}</span>` : '';
+    async function editNote(sym) {
+      const item = watchlist.find(s => s.symbol === sym);
+      if (!item) return;
+      const newNote = prompt(`Enter note for ${sym}:`, item.note || '');
+      if (newNote === null) return;
+      item.note = newNote.trim();
+      const noteEl = document.getElementById(`n-${sym}`);
+      if (noteEl) {
+        noteEl.innerHTML = item.note ? `<span class="note">${item.note}</span>` : '';
+      }
       await fetch('/api/watchlist/save', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbol, note })
+        body: JSON.stringify({ symbol: sym, note: item.note })
       });
     }
 
-    async function removeStock(symbol) {
-      watchlist = watchlist.filter(s => s.symbol !== symbol);
-      delete latestQuotes[symbol];
-      renderList();
-      updateDashboard();
-      await fetch('/api/watchlist/delete', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ symbol })
-      });
-    }
-
-    function filterList() {
-      const q = document.getElementById('search').value.trim().toUpperCase();
-      for (const item of watchlist) {
-        const row = document.getElementById(`r-${item.symbol}`);
-        if (row) row.style.display = item.symbol.includes(q) ? 'flex' : 'none';
-      }
-    }
-
-    init();
-  </script>
-</body>
-</html>
+    async function removeStock(sym) {
+      watchlist = watchlist.filter(s => s.symbol !== sym);
