@@ -32,7 +32,7 @@ def parse_dataframe(df: pd.DataFrame) -> list:
     cols_lower = {str(c).strip().lower(): c for c in df.columns}
     sym_col = next(
         (cols_lower[k] for k in ["symbol", "ticker", "stock", "stocks", "scrip"] if k in cols_lower),
-        df.columns
+        df.columns[0]
     )
     note_col = next(
         (cols_lower[k] for k in ["note", "notes", "remark", "remarks", "action"] if k in cols_lower),
@@ -78,35 +78,29 @@ def write_watchlist(watchlist: list):
         print("Error writing stocks.xlsx:", e)
 
 
-def fetch_spark_batch(sym_chunk: list) -> dict:
-    """Fetches up to 50 NSE stocks in a SINGLE fast Yahoo Spark HTTP request."""
-    tickers = ",".join(f"{s}.NS" for s in sym_chunk)
-    url = f"https://yahoo.com{tickers}&range=2d&interval=1d"
+def fetch_single_quote(sym: str):
+    """Fetches live NSE price safely using query2 Yahoo Chart API."""
+    url = f"https://yahoo.com{sym}.NS"
+    params = {"interval": "1d", "range": "2d"}
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
     }
-    batch_quotes = {}
     try:
-        res = requests.get(url, headers=headers, timeout=6, verify=False)
+        res = requests.get(url, params=params, headers=headers, timeout=5, verify=False)
         if res.status_code == 200:
-            results = res.json().get("spark", {}).get("result", [])
-            for item in results:
-                raw_ticker = item.get("symbol", "")
-                sym = raw_ticker.replace(".NS", "")
-                resp_list = item.get("response", [])
-                if not resp_list:
-                    continue
-                meta = resp_list.get("meta", {})
+            result_list = res.json().get("chart", {}).get("result")
+            if result_list:
+                meta = result_list[0].get("meta", {})
                 ltp = meta.get("regularMarketPrice")
                 prev = meta.get("chartPreviousClose") or meta.get("previousClose") or ltp
                 if ltp is not None:
                     ltp = round(float(ltp), 2)
                     prev = round(float(prev), 2)
                     chg = round(((ltp - prev) / prev) * 100, 2) if prev else 0.0
-                    batch_quotes[sym] = {"ltp": ltp, "chg": chg}
+                    return sym, {"ltp": ltp, "chg": chg}
     except Exception as e:
-        print("Spark batch error:", e)
-    return batch_quotes
+        print(f"Quote error ({sym}): {e}")
+    return sym, None
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -175,14 +169,12 @@ async def upload_excel(file: UploadFile = File(...)):
 def get_quotes(symbols: str = ""):
     if not symbols:
         return {}
-    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()][:500]
-    
-    # Split into chunks of 50 symbols per Spark API call
-    chunks = [sym_list[i:i + 50] for i in range(0, len(sym_list), 50)]
+    sym_list = [s.strip().upper() for s in symbols.split(",") if s.strip()][:100]
     quotes = {}
 
-    with ThreadPoolExecutor(max_workers=10) as executor:
-        for batch_result in executor.map(fetch_spark_batch, chunks):
-            quotes.update(batch_result)
+    with ThreadPoolExecutor(max_workers=25) as executor:
+        for sym, quote_data in executor.map(fetch_single_quote, sym_list):
+            if quote_data:
+                quotes[sym] = quote_data
 
     return quotes
